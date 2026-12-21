@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Квест-лист</title>
+  <link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;600&family=Unbounded:wght@600&display=swap" rel="stylesheet">
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script>tailwind.config = { darkMode: 'class' };</script>
+  <style>
+/* @apply здесь не используем: Tailwind с CDN не обрабатывает внешние CSS-файлы */
+body { font-family: Onest, system-ui, sans-serif; }
+.title { font-family: Unbounded, system-ui, sans-serif; }
+
+.panel { background: #fff; border-radius: 20px; padding: 16px; }
+.dark .panel { background: #1e293b; }
+
+.field { min-width: 0; padding: 10px 12px; border-radius: 12px; border: 1px solid #8886; background: transparent; }
+.dark .field option { background: #1e293b; }
+
+.btn { padding: 8px 14px; border-radius: 12px; transition: transform .15s, filter .15s; }
+.btn:hover { filter: brightness(1.15); }
+.btn:active { transform: scale(.95); }
+
+.bar { height: 10px; border-radius: 10px; overflow: hidden; margin: 6px 0; }
+.bar > div { height: 100%; width: 0; transition: width .5s; }
+
+/* Карточка задачи: цвет полосы = приоритет */
+.card { border-left: 8px solid #22c55e; }
+.card.medium { border-color: #f59e0b; }
+.card.high { border-color: #f43f5e; }
+.card.done h3 { text-decoration: line-through; opacity: .5; }
+.card.new { animation: appear .35s ease; }
+@keyframes appear { from { opacity: 0; transform: translateY(12px); } }
+
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body class="bg-violet-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 min-h-screen md:flex">
+
+  <!-- Боковая панель -->
+  <aside class="md:w-64 md:min-h-screen p-5 space-y-5 bg-indigo-950 text-white">
+    <div class="flex justify-between items-center">
+      <h1 class="title text-xl">Квест-лист</h1>
+      <button id="themeBtn" class="btn bg-white/10">Тема</button>
+    </div>
+    <nav id="categories" class="flex md:flex-col gap-2 overflow-x-auto"></nav>
+    <div>
+      <p id="level" class="title text-sm"></p>
+      <div class="bar bg-white/20"><div id="xpBar" class="bg-lime-400"></div></div>
+      <p id="xpText" class="text-sm opacity-70"></p>
+    </div>
+  </aside>
+
+  <main class="flex-1 p-4 md:p-8 grid gap-6 lg:grid-cols-[1fr_280px] content-start">
+    <section class="space-y-4 min-w-0">
+      <div>
+        <p id="progressText" class="title"></p>
+        <div class="bar bg-indigo-200 dark:bg-slate-800"><div id="progressBar" class="bg-indigo-600"></div></div>
+      </div>
+
+      <!-- Форма: добавление и редактирование -->
+      <form id="form" class="panel grid gap-2 sm:grid-cols-2">
+        <input id="text" class="field sm:col-span-2" placeholder="Новая задача" required>
+        <select id="category" class="field" aria-label="Категория"></select>
+        <select id="priority" class="field" aria-label="Приоритет">
+          <option value="low">Низкий приоритет</option>
+          <option value="medium" selected>Средний приоритет</option>
+          <option value="high">Высокий приоритет</option>
+        </select>
+        <input id="deadline" type="date" class="field" aria-label="Дедлайн">
+        <button id="submitBtn" class="btn bg-indigo-600 text-white">Добавить</button>
+      </form>
+
+      <input id="search" type="search" class="field w-full" placeholder="Поиск задач">
+      <ul id="list" class="space-y-3"></ul>
+    </section>
+
+    <section class="space-y-4">
+      <div class="panel text-center space-y-3">
+        <h2 class="title">Pomodoro</h2>
+        <p id="time" class="title text-4xl">25:00</p>
+        <p id="mode" class="text-sm opacity-70">Работа</p>
+        <button id="startBtn" class="btn bg-indigo-600 text-white">Старт</button>
+        <button id="resetBtn" class="btn bg-slate-500/20">Сброс</button>
+      </div>
+      <div class="panel">
+        <h2 class="title mb-2">Достижения</h2>
+        <ul id="achievements" class="space-y-2 text-sm"></ul>
+      </div>
+    </section>
+  </main>
+
+  <script>
+// ===== 1. Данные =====
+const CATEGORIES = ['Работа', 'Учёба', 'Дом', 'Личное'];
+const PRIORITY = { low: 'Низкий', medium: 'Средний', high: 'Высокий' };
+
+// Читаем из LocalStorage; если там пусто, берём значение по умолчанию
+function load(key, fallback) {
+  try { return JSON.parse(localStorage.getItem(key)) ?? fallback; }
+  catch { return fallback; }
+}
+
+let tasks = load('quest-tasks', []);
+let stats = load('quest-stats', { xp: 0, completed: 0, pomodoros: 0 });
+let filter = 'Все';
+let editId = null;   // id задачи, которую редактируем
+let newId = null;    // id новой задачи (для анимации)
+
+// Короткий способ найти элемент по id
+const $ = (id) => document.getElementById(id);
+
+// Если браузер запрещает LocalStorage, приложение всё равно продолжит работать
+function store(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); }
+  catch { console.warn('LocalStorage недоступен'); }
+}
+
+function save() {
+  store('quest-tasks', tasks);
+  store('quest-stats', stats);
+}
+
+// Создаёт элемент. textContent защищает от вставки чужого HTML
+function el(tag, className, text = '') {
+  const node = document.createElement(tag);
+  node.className = className;
+  node.textContent = text;
+  return node;
+}
+
+function button(text, className, onClick) {
+  const node = el('button', 'btn ' + className, text);
+  node.type = 'button';
+  node.onclick = onClick;
+  return node;
+}
+
+// ===== 2. Отрисовка =====
+function render() {
+  renderCategories();
+  renderTasks();
+  renderProgress();
+}
+
+function renderCategories() {
+  $('categories').replaceChildren(...['Все', ...CATEGORIES].map((name) => {
+    const count = tasks.filter((t) => name === 'Все' || t.category === name).length;
+    const color = name === filter ? 'bg-lime-400 text-indigo-950' : 'bg-white/10';
+    return button(`${name} (${count})`, 'text-left whitespace-nowrap ' + color, () => {
+      filter = name;
+      render();
+    });
+  }));
+}
+
+function renderTasks() {
+  const query = $('search').value.toLowerCase();
+  const visible = tasks.filter((t) =>
+    (filter === 'Все' || t.category === filter) && t.text.toLowerCase().includes(query));
+
+  // Дата "сегодня" в формате ГГГГ-ММ-ДД по местному времени
+  const today = new Date().toLocaleDateString('sv-SE');
+
+  const cards = visible.map((task) => {
+    const card = el('li', `panel card ${task.priority} flex gap-3 items-start`);
+    if (task.done) card.classList.add('done');
+    if (task.id === newId) card.classList.add('new');
+
+    const check = el('input', 'w-5 h-5 mt-1');
+    check.type = 'checkbox';
+    check.checked = task.done;
+    check.ariaLabel = 'Выполнено';
+    check.onchange = () => toggle(task);
+
+    const info = el('div', 'flex-1 min-w-0 break-words');
+    const overdue = !task.done && task.deadline && task.deadline < today;
+    let meta = `${task.category}, приоритет: ${PRIORITY[task.priority].toLowerCase()}`;
+    if (task.deadline) meta += `, до ${task.deadline.split('-').reverse().join('.')}`;
+    if (overdue) meta += ' (просрочено)';
+    info.append(
+      el('h3', 'font-semibold', task.text),
+      el('p', 'text-sm ' + (overdue ? 'text-rose-500' : 'opacity-60'), meta));
+
+    const actions = el('div', 'flex flex-col sm:flex-row gap-1 text-sm');
+    actions.append(
+      button('Изменить', 'bg-slate-500/20', () => edit(task)),
+      button('Удалить', 'bg-rose-500/20', () => remove(task.id)));
+
+    card.append(check, info, actions);
+    return card;
+  });
+
+  $('list').replaceChildren(...cards);
+  if (!cards.length) $('list').append(el('li', 'text-center opacity-60 py-6', 'Задач здесь нет. Добавьте новую или измените поиск.'));
+  newId = null;
+}
+
+function renderProgress() {
+  const done = tasks.filter((t) => t.done).length;
+  const percent = tasks.length ? Math.round(done / tasks.length * 100) : 0;
+  $('progressText').textContent = `Выполнено ${done} из ${tasks.length} (${percent}%)`;
+  $('progressBar').style.width = percent + '%';
+
+  // Каждые 100 XP = новый уровень
+  $('level').textContent = `Уровень ${Math.floor(stats.xp / 100) + 1}`;
+  $('xpBar').style.width = (stats.xp % 100) + '%';
+  $('xpText').textContent = `${stats.xp % 100} / 100 XP`;
+
+  const achievements = [
+    ['Первый шаг: 1 задача', stats.completed >= 1],
+    ['Трудяга: 10 задач', stats.completed >= 10],
+    ['Фокус: 1 Pomodoro', stats.pomodoros >= 1],
+    ['Мастер: 5 уровень', stats.xp >= 400],
+  ];
+  $('achievements').replaceChildren(...achievements.map(([name, open]) =>
+    el('li', open ? 'font-semibold' : 'opacity-40', (open ? '🏆 ' : '🔒 ') + name)));
+}
+
+// ===== 3. Действия с задачами =====
+function toggle(task) {
+  task.done = !task.done;
+  // XP даём только один раз за задачу
+  if (task.done && !task.rewarded) {
+    task.rewarded = true;
+    stats.completed++;
+    stats.xp += { low: 10, medium: 20, high: 30 }[task.priority];
+  }
+  save();
+  render();
+}
+
+function edit(task) {
+  editId = task.id;
+  ['text', 'category', 'priority', 'deadline'].forEach((key) => $(key).value = task[key]);
+  $('submitBtn').textContent = 'Сохранить';
+  $('text').focus();
+}
+
+function resetForm() {
+  editId = null;
+  $('form').reset();
+  $('submitBtn').textContent = 'Добавить';
+}
+
+function remove(id) {
+  tasks = tasks.filter((t) => t.id !== id);
+  if (id === editId) resetForm();
+  save();
+  render();
+}
+
+$('form').onsubmit = (event) => {
+  event.preventDefault();
+  const data = {
+    text: $('text').value.trim(),
+    category: $('category').value,
+    priority: $('priority').value,
+    deadline: $('deadline').value,
+  };
+  if (!data.text) return;
+
+  if (editId) {
+    Object.assign(tasks.find((t) => t.id === editId), data);
+  } else {
+    newId = Date.now();
+    tasks.unshift({ id: newId, done: false, ...data });
+  }
+  resetForm();
+  save();
+  render();
+};
+
+$('search').oninput = renderTasks;
+
+// ===== 4. Тема =====
+document.documentElement.classList.toggle('dark', load('quest-dark', false));
+$('themeBtn').onclick = () => {
+  const dark = document.documentElement.classList.toggle('dark');
+  store('quest-dark', dark);
+};
+
+// ===== 5. Pomodoro: 25 минут работы, 5 минут отдыха =====
+let isBreak = false;
+let secondsLeft = 25 * 60;
+let timer = null;
+let endTime = 0;
+
+function showTime() {
+  const min = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
+  const sec = String(secondsLeft % 60).padStart(2, '0');
+  $('time').textContent = `${min}:${sec}`;
+  $('mode').textContent = isBreak ? 'Перерыв' : 'Работа';
+  $('startBtn').textContent = timer ? 'Пауза' : 'Старт';
+}
+
+function stop() {
+  clearInterval(timer);
+  timer = null;
+}
+
+// Считаем по часам компьютера, чтобы таймер не отставал в фоновой вкладке
+function tick() {
+  secondsLeft = Math.max(0, Math.round((endTime - Date.now()) / 1000));
+  if (secondsLeft === 0) {
+    stop();
+    if (!isBreak) {
+      stats.pomodoros++;
+      stats.xp += 25;
+      save();
+      renderProgress();
+    }
+    isBreak = !isBreak;
+    secondsLeft = (isBreak ? 5 : 25) * 60;
+  }
+  showTime();
+}
+
+$('startBtn').onclick = () => {
+  if (timer) {
+    stop();
+  } else {
+    endTime = Date.now() + secondsLeft * 1000;
+    timer = setInterval(tick, 500);
+  }
+  showTime();
+};
+
+$('resetBtn').onclick = () => {
+  stop();
+  isBreak = false;
+  secondsLeft = 25 * 60;
+  showTime();
+};
+
+// ===== 6. Запуск =====
+$('category').replaceChildren(...CATEGORIES.map((name) => new Option(name, name, name === CATEGORIES[0], name === CATEGORIES[0])));
+render();
+</script>
+</body>
+</html>
